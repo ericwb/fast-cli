@@ -6,12 +6,17 @@ servers: download speed, upload speed, and latency (idle and under load).
 
 ```console
 $ fast
-  Download  390 Mbps
-  Upload    254 Mbps
-  Latency   9 ms unloaded, 210 ms loaded
-  Client    San Francisco, US · 203.0.113.7 · AS64500
-  Servers   Los Angeles, US | San Jose, US
+
+  ↓ Download   364 Mbps   ▂▃▃▆▇█▆▇▄█▆▆▆▅▇▅▆▇█▇▆▆▆▆
+  ↑ Upload     225 Mbps   ▄▄▄██▂▃▅▅█▇▆▇▇█████▇▇▄▇▆
+
+    Latency   10 ms unloaded · 218 ms loaded
+    Client    San Francisco, US · AS64500 · 203.0.113.7
+    Servers   Los Angeles, US · San Jose, US
 ```
+
+The block is drawn as soon as servers are found and fills in live; the graphs
+show throughput over the course of each test.
 
 ## Install
 
@@ -39,7 +44,8 @@ fast [OPTIONS]
 
 Live progress is drawn on stderr only when it is a terminal; the result goes
 to stdout, so `fast --json | jq .download_bps` works as expected. Speeds in
-JSON are bits per second.
+JSON are bits per second. When stdout is not a terminal the result is plain
+text without colour or graphs; set `NO_COLOR` to get the same in a terminal.
 
 ## How it works
 

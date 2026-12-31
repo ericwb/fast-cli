@@ -1,7 +1,8 @@
 mod api;
 mod measure;
+mod ui;
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use reqwest::{Client, Url};
 use serde::Serialize;
 
 use measure::{Direction, LoadConfig, PAYLOAD_BYTES};
+use ui::{Live, Style, View};
 
 /// Measure your internet speed using fast.com (Netflix) servers.
 #[derive(Parser, Debug)]
@@ -49,49 +51,21 @@ struct Latency {
 
 #[derive(Serialize)]
 struct Report {
-    download_bps: f64,
+    download_bps: Option<f64>,
     upload_bps: Option<f64>,
     latency: Latency,
     client: api::ClientInfo,
     servers: Vec<api::Location>,
 }
 
-/// Format a bit rate the way fast.com does: `940 Mbps`, `38.2 Mbps`, `1.25 Gbps`.
-fn format_speed(bps: f64) -> String {
-    let (value, unit) = match bps {
-        b if b >= 1e9 => (b / 1e9, "Gbps"),
-        b if b >= 1e6 => (b / 1e6, "Mbps"),
-        b => (b / 1e3, "Kbps"),
-    };
-    let decimals = match value {
-        v if v >= 100.0 => 0,
-        v if v >= 10.0 => 1,
-        _ => 2,
-    };
-    format!("{value:.decimals$} {unit}")
-}
-
-fn format_ms(ms: Option<f64>) -> String {
-    ms.map_or_else(|| "n/a".to_string(), |ms| format!("{ms:.0} ms"))
-}
-
-/// Live single-line status on stderr; silent when stderr is not a terminal.
-struct Status {
-    enabled: bool,
-}
-
-impl Status {
-    fn show(&self, text: &str) {
-        if self.enabled {
-            eprint!("\r\x1b[2K  {text}");
-            let _ = std::io::stderr().flush();
-        }
-    }
-
-    fn clear(&self) {
-        if self.enabled {
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
+impl From<View> for Report {
+    fn from(view: View) -> Self {
+        Self {
+            download_bps: view.download.map(|s| s.bps),
+            upload_bps: view.upload.map(|s| s.bps),
+            latency: Latency { unloaded_ms: view.unloaded_ms, loaded_ms: view.loaded_ms },
+            client: view.client,
+            servers: view.servers,
         }
     }
 }
@@ -107,13 +81,14 @@ fn http_client() -> Result<Client> {
         .context("could not initialise HTTP client")
 }
 
-async fn run(args: &Args, status: &Status) -> Result<Report> {
+async fn run(args: &Args, live: &Live) -> Result<View> {
+    let style = Style::for_terminal();
     let client = http_client()?;
     // Pings get their own connection pool so that they never queue behind,
     // or reuse a connection warmed by, the bulk transfers.
     let ping_client = http_client()?;
 
-    status.show("Finding servers…");
+    live.draw(&[format!("  {}", style.dim("Finding servers…"))]);
     let discovery = api::discover(&client, args.servers as usize).await?;
     let urls = |last: u64| -> Result<Vec<Url>> {
         discovery.targets.iter().map(|t| api::range_url(&t.url, last)).collect()
@@ -126,105 +101,74 @@ async fn run(args: &Args, status: &Status) -> Result<Report> {
         max_secs: args.max_duration,
     };
 
-    status.show("Measuring latency…");
-    let unloaded_ms = measure::latency(&ping_client, &ping_url, 5).await.ok();
-
-    let loaded = measure::ping_in_background(ping_client.clone(), ping_url.clone());
-    let download = measure::run_load(&client, Direction::Download, &load_urls, config, |bps| {
-        status.show(&format!("Download  {}", format_speed(bps)))
-    })
-    .await;
-    let loaded_ms = loaded.finish();
-    let download_bps = download.context("download test failed")?;
-
-    let upload_bps = if args.no_upload {
-        None
-    } else {
-        let bps = measure::run_load(&client, Direction::Upload, &load_urls, config, |bps| {
-            status.show(&format!("Upload    {}", format_speed(bps)))
-        })
-        .await
-        .context("upload test failed")?;
-        Some(bps)
-    };
-
-    Ok(Report {
-        download_bps,
-        upload_bps,
-        latency: Latency { unloaded_ms, loaded_ms },
+    let mut view = View {
+        skip_upload: args.no_upload,
         client: discovery.client,
         servers: discovery.targets.into_iter().map(|t| t.location).collect(),
+        ..View::default()
+    };
+    live.draw(&ui::render(&view, style));
+    view.unloaded_ms = measure::latency(&ping_client, &ping_url, 5).await.ok();
+
+    let loaded = measure::ping_in_background(ping_client.clone(), ping_url.clone());
+    let download = measure::run_load(&client, Direction::Download, &load_urls, config, |speed| {
+        view.download = Some(speed.clone());
+        live.draw(&ui::render(&view, style));
     })
-}
+    .await;
+    view.loaded_ms = loaded.finish();
+    view.download = Some(download.context("download test failed")?);
 
-fn print_report(report: &Report) {
-    println!("  Download  {}", format_speed(report.download_bps));
-    if let Some(bps) = report.upload_bps {
-        println!("  Upload    {}", format_speed(bps));
+    if !args.no_upload {
+        let upload = measure::run_load(&client, Direction::Upload, &load_urls, config, |speed| {
+            view.upload = Some(speed.clone());
+            live.draw(&ui::render(&view, style));
+        })
+        .await;
+        view.upload = Some(upload.context("upload test failed")?);
     }
-    println!(
-        "  Latency   {} unloaded, {} loaded",
-        format_ms(report.latency.unloaded_ms),
-        format_ms(report.latency.loaded_ms)
-    );
 
-    let client = &report.client;
-    let mut who = vec![client.location.to_string()];
-    if !client.ip.is_empty() {
-        who.push(client.ip.clone());
-    }
-    if !client.asn.is_empty() {
-        who.push(format!("AS{}", client.asn));
-    }
-    println!("  Client    {}", who.join(" · "));
-
-    let mut places: Vec<String> = report.servers.iter().map(ToString::to_string).collect();
-    places.sort();
-    places.dedup();
-    println!("  Servers   {}", places.join(" | "));
+    view.finished = true;
+    Ok(view)
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let status = Status {
-        enabled: !args.json && std::io::stderr().is_terminal(),
-    };
+    let live = Live::new(!args.json && std::io::stderr().is_terminal());
 
-    let result = run(&args, &status).await;
-    status.clear();
+    let result = tokio::select! {
+        result = run(&args, &live) => result,
+        _ = tokio::signal::ctrl_c() => {
+            live.finish();
+            return ExitCode::from(130);
+        }
+    };
+    live.finish();
+
     match result {
-        Ok(report) if args.json => {
+        Ok(view) if args.json => {
+            let report = Report::from(view);
             println!("{}", serde_json::to_string_pretty(&report).expect("report is serialisable"));
             ExitCode::SUCCESS
         }
-        Ok(report) => {
-            print_report(&report);
+        Ok(view) => {
+            let style = if std::io::stdout().is_terminal() {
+                Style::for_terminal()
+            } else {
+                Style { fancy: false }
+            };
+            if std::io::stdout().is_terminal() {
+                println!();
+            }
+            for line in ui::render(&view, style) {
+                println!("{line}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("fast: {e:#}");
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_speeds() {
-        assert_eq!(format_speed(512_000.0), "512 Kbps");
-        assert_eq!(format_speed(5_250_000.0), "5.25 Mbps");
-        assert_eq!(format_speed(38_240_000.0), "38.2 Mbps");
-        assert_eq!(format_speed(940_400_000.0), "940 Mbps");
-        assert_eq!(format_speed(1_250_000_000.0), "1.25 Gbps");
-    }
-
-    #[test]
-    fn formats_latency() {
-        assert_eq!(format_ms(Some(12.4)), "12 ms");
-        assert_eq!(format_ms(None), "n/a");
     }
 }

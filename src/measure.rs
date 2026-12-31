@@ -11,6 +11,8 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Body, Client, Url};
 use tokio::task::JoinSet;
 
+use crate::ui::Speed;
+
 /// Size of each transfer; connections request a new one when it completes.
 pub const PAYLOAD_BYTES: u64 = 25 * 1024 * 1024;
 const UPLOAD_CHUNK: usize = 64 * 1024;
@@ -166,17 +168,17 @@ fn noise(len: usize) -> Bytes {
     Bytes::from(out)
 }
 
-/// Saturate the link in one direction and return the measured bits per second.
+/// Saturate the link in one direction and return the measured speed.
 ///
 /// `urls` are range URLs for [`PAYLOAD_BYTES`]; connections are spread across
-/// them. `progress` receives the running estimate several times a second.
+/// them. `progress` receives the running result several times a second.
 pub async fn run_load(
     client: &Client,
     direction: Direction,
     urls: &[Url],
     config: LoadConfig,
-    mut progress: impl FnMut(f64),
-) -> Result<f64> {
+    mut progress: impl FnMut(&Speed),
+) -> Result<Speed> {
     if urls.is_empty() {
         bail!("no test servers");
     }
@@ -211,17 +213,25 @@ pub async fn run_load(
     let start = Instant::now();
     let mut ticker = tokio::time::interval(SAMPLE_INTERVAL);
     ticker.tick().await; // the first tick fires immediately
+    let mut speed = Speed::default();
+    let mut previous = (0.0, 0);
     while !meter.done() {
         ticker.tick().await;
-        meter.record(start.elapsed().as_secs_f64(), shared.bytes.load(Ordering::Relaxed));
-        progress(meter.bps());
+        let now = (start.elapsed().as_secs_f64(), shared.bytes.load(Ordering::Relaxed));
+        meter.record(now.0, now.1);
+        speed.bps = meter.bps();
+        if now.0 > previous.0 {
+            speed.history.push((now.1 - previous.1) as f64 * 8.0 / (now.0 - previous.0));
+        }
+        previous = now;
+        progress(&speed);
     }
 
     if shared.bytes.load(Ordering::Relaxed) == 0 {
         let reason = shared.last_error.lock().unwrap().take();
         return Err(anyhow!(reason.unwrap_or_else(|| "no data transferred".into())));
     }
-    Ok(meter.bps())
+    Ok(speed)
 }
 
 /// Time one minimal request/response round trip, in milliseconds.
