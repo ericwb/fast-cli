@@ -20,7 +20,7 @@ show throughput over the course of each test.
 
 ## Install
 
-Requires a [Rust toolchain](https://rustup.rs) (edition 2024, Rust 1.85+).
+Requires a [Rust toolchain](https://rustup.rs) (Rust 1.88 or newer).
 
 ```sh
 cargo install --path .     # installs the `fast` binary into ~/.cargo/bin

@@ -100,12 +100,17 @@ impl Meter {
             return false;
         }
         let window_start = now - STABLE_WINDOW;
-        let covers_window = self.estimates.first().is_some_and(|&(t, _)| t <= window_start);
+        let covers_window = self
+            .estimates
+            .first()
+            .is_some_and(|&(t, _)| t <= window_start);
         if !covers_window {
             return false;
         }
         let recent = self.estimates.iter().filter(|&&(t, _)| t >= window_start);
-        let (lo, hi) = recent.fold((f64::MAX, 0.0_f64), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
+        let (lo, hi) = recent.fold((f64::MAX, 0.0_f64), |(lo, hi), &(_, v)| {
+            (lo.min(v), hi.max(v))
+        });
         hi > 0.0 && (hi - lo) / hi <= STABLE_SPREAD
     }
 }
@@ -118,7 +123,9 @@ struct Shared {
 async fn download_once(client: &Client, url: Url, shared: &Shared) -> reqwest::Result<()> {
     let mut response = client.get(url).send().await?.error_for_status()?;
     while let Some(chunk) = response.chunk().await? {
-        shared.bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        shared
+            .bytes
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -217,11 +224,16 @@ pub async fn run_load(
     let mut previous = (0.0, 0);
     while !meter.done() {
         ticker.tick().await;
-        let now = (start.elapsed().as_secs_f64(), shared.bytes.load(Ordering::Relaxed));
+        let now = (
+            start.elapsed().as_secs_f64(),
+            shared.bytes.load(Ordering::Relaxed),
+        );
         meter.record(now.0, now.1);
         speed.bps = meter.bps();
         if now.0 > previous.0 {
-            speed.history.push((now.1 - previous.1) as f64 * 8.0 / (now.0 - previous.0));
+            speed
+                .history
+                .push((now.1 - previous.1) as f64 * 8.0 / (now.0 - previous.0));
         }
         previous = now;
         progress(&speed);
@@ -229,7 +241,9 @@ pub async fn run_load(
 
     if shared.bytes.load(Ordering::Relaxed) == 0 {
         let reason = shared.last_error.lock().unwrap().take();
-        return Err(anyhow!(reason.unwrap_or_else(|| "no data transferred".into())));
+        return Err(anyhow!(
+            reason.unwrap_or_else(|| "no data transferred".into())
+        ));
     }
     Ok(speed)
 }
@@ -237,7 +251,13 @@ pub async fn run_load(
 /// Time one minimal request/response round trip, in milliseconds.
 pub async fn ping(client: &Client, url: &Url) -> Result<f64> {
     let start = Instant::now();
-    client.get(url.clone()).send().await?.error_for_status()?.bytes().await?;
+    client
+        .get(url.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
     Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
@@ -286,7 +306,7 @@ pub fn median(samples: &mut [f64]) -> Option<f64> {
     }
     samples.sort_by(f64::total_cmp);
     let mid = samples.len() / 2;
-    Some(if samples.len() % 2 == 0 {
+    Some(if samples.len().is_multiple_of(2) {
         (samples[mid - 1] + samples[mid]) / 2.0
     } else {
         samples[mid]
@@ -319,7 +339,10 @@ mod tests {
     #[test]
     fn warmup_is_excluded_from_the_estimate() {
         let mut meter = Meter::new(5.0, 30.0);
-        drive(&mut meter, |t| if t < 1.5 { 100_000.0 } else { 1_250_000.0 });
+        drive(
+            &mut meter,
+            |t| if t < 1.5 { 100_000.0 } else { 1_250_000.0 },
+        );
         assert!((meter.bps() - 10e6).abs() / 10e6 < 0.01, "{}", meter.bps());
     }
 

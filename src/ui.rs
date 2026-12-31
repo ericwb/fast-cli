@@ -46,7 +46,9 @@ pub struct Style {
 impl Style {
     /// Colour and graphs unless the user opted out via `NO_COLOR`.
     pub fn for_terminal() -> Self {
-        Self { fancy: std::env::var_os("NO_COLOR").is_none() }
+        Self {
+            fancy: std::env::var_os("NO_COLOR").is_none(),
+        }
     }
 
     pub fn dim(self, text: &str) -> String {
@@ -120,7 +122,11 @@ fn speed_row(
 
 fn info_row(style: Style, label: &str, parts: &[String]) -> String {
     let separator = style.paint(DIM, " · ");
-    format!("    {} {}", style.paint(DIM, &format!("{label:<9}")), parts.join(&separator))
+    format!(
+        "    {} {}",
+        style.paint(DIM, &format!("{label:<9}")),
+        parts.join(&separator)
+    )
 }
 
 /// The lines of the result block.
@@ -153,7 +159,10 @@ pub fn render(view: &View, style: Style) -> Vec<String> {
     lines.push(info_row(
         style,
         "Latency",
-        &[ms(view.unloaded_ms, "unloaded"), ms(view.loaded_ms, "loaded")],
+        &[
+            ms(view.unloaded_ms, "unloaded"),
+            ms(view.loaded_ms, "loaded"),
+        ],
     ));
 
     let client = &view.client;
@@ -186,7 +195,10 @@ impl Live {
             // would throw off the count of rows to move back up over.
             eprint!("\x1b[?25l\x1b[?7l");
         }
-        Self { enabled, drawn: Cell::new(0) }
+        Self {
+            enabled,
+            drawn: Cell::new(0),
+        }
     }
 
     fn rewind(&self) {
@@ -226,19 +238,37 @@ mod tests {
 
     fn sample() -> View {
         View {
-            download: Some(Speed { bps: 390e6, history: vec![100e6, 300e6, 400e6, 390e6] }),
-            upload: Some(Speed { bps: 38.24e6, history: vec![900e6, 38e6, 38e6] }),
+            download: Some(Speed {
+                bps: 390e6,
+                history: vec![100e6, 300e6, 400e6, 390e6],
+            }),
+            upload: Some(Speed {
+                bps: 38.24e6,
+                history: vec![900e6, 38e6, 38e6],
+            }),
             unloaded_ms: Some(9.3),
             loaded_ms: None,
             client: ClientInfo {
                 ip: "192.0.2.1".into(),
                 asn: "64500".into(),
-                location: Location { city: "A".into(), country: "B".into() },
+                location: Location {
+                    city: "A".into(),
+                    country: "B".into(),
+                },
             },
             servers: vec![
-                Location { city: "D".into(), country: "E".into() },
-                Location { city: "C".into(), country: "E".into() },
-                Location { city: "D".into(), country: "E".into() },
+                Location {
+                    city: "D".into(),
+                    country: "E".into(),
+                },
+                Location {
+                    city: "C".into(),
+                    country: "E".into(),
+                },
+                Location {
+                    city: "D".into(),
+                    country: "E".into(),
+                },
             ],
             finished: true,
             ..View::default()
@@ -281,7 +311,11 @@ mod tests {
     #[test]
     fn fancy_rendering_adds_colour_and_graphs() {
         let lines = render(&sample(), FANCY);
-        assert!(lines[0].contains("\x1b[1;36m 390 Mbps\x1b[0m"), "{:?}", lines[0]);
+        assert!(
+            lines[0].contains("\x1b[1;36m 390 Mbps\x1b[0m"),
+            "{:?}",
+            lines[0]
+        );
         assert!(lines[0].ends_with("\x1b[36m▃▆██\x1b[0m"), "{:?}", lines[0]);
         // The upload's opening burst is clamped rather than dwarfing the rest.
         assert!(lines[1].ends_with("\x1b[35m█▇▇\x1b[0m"), "{:?}", lines[1]);
@@ -289,7 +323,10 @@ mod tests {
 
     #[test]
     fn unfinished_and_skipped_rows() {
-        let view = View { skip_upload: true, ..View::default() };
+        let view = View {
+            skip_upload: true,
+            ..View::default()
+        };
         let lines = render(&view, PLAIN);
         assert_eq!(lines[0], "  ↓ Download          …");
         assert_eq!(lines.len(), 5, "no upload row");

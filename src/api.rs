@@ -75,12 +75,20 @@ fn find_token(js: &str) -> Option<&str> {
 
 async fn scrape_token(client: &Client) -> Result<String> {
     let get = |url: String| async move {
-        client.get(url).send().await?.error_for_status()?.text().await
+        client
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await
     };
     let html = get(SITE.to_string()).await?;
     let script = find_script(&html).context("no app script on fast.com")?;
     let js = get(format!("{SITE}{script}")).await?;
-    Ok(find_token(&js).context("no token in fast.com script")?.to_string())
+    Ok(find_token(&js)
+        .context("no token in fast.com script")?
+        .to_string())
 }
 
 /// Ask fast.com for up to `count` nearby test servers.

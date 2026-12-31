@@ -63,7 +63,10 @@ impl From<View> for Report {
         Self {
             download_bps: view.download.map(|s| s.bps),
             upload_bps: view.upload.map(|s| s.bps),
-            latency: Latency { unloaded_ms: view.unloaded_ms, loaded_ms: view.loaded_ms },
+            latency: Latency {
+                unloaded_ms: view.unloaded_ms,
+                loaded_ms: view.loaded_ms,
+            },
             client: view.client,
             servers: view.servers,
         }
@@ -91,7 +94,11 @@ async fn run(args: &Args, live: &Live) -> Result<View> {
     live.draw(&[format!("  {}", style.dim("Finding servers…"))]);
     let discovery = api::discover(&client, args.servers as usize).await?;
     let urls = |last: u64| -> Result<Vec<Url>> {
-        discovery.targets.iter().map(|t| api::range_url(&t.url, last)).collect()
+        discovery
+            .targets
+            .iter()
+            .map(|t| api::range_url(&t.url, last))
+            .collect()
     };
     let load_urls = urls(PAYLOAD_BYTES)?;
     let ping_url = urls(0)?.swap_remove(0);
@@ -149,7 +156,10 @@ async fn main() -> ExitCode {
     match result {
         Ok(view) if args.json => {
             let report = Report::from(view);
-            println!("{}", serde_json::to_string_pretty(&report).expect("report is serialisable"));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).expect("report is serialisable")
+            );
             ExitCode::SUCCESS
         }
         Ok(view) => {
