@@ -1,6 +1,6 @@
 //! Throughput and latency measurement against fast.com test servers.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -115,9 +115,29 @@ impl Meter {
     }
 }
 
+#[derive(Default)]
 struct Shared {
     bytes: AtomicU64,
+    succeeded: AtomicBool,
     last_error: Mutex<Option<String>>,
+}
+
+impl Shared {
+    fn check_result(&self, direction: Direction) -> Result<()> {
+        let error = self.last_error.lock().unwrap();
+        if self.bytes.load(Ordering::Relaxed) == 0 {
+            bail!("{}", error.as_deref().unwrap_or("no data transferred"));
+        }
+        // Upload bytes enter the counter before the server can reject the POST.
+        // A slow link may still be sending its first payload at the deadline.
+        if matches!(direction, Direction::Upload)
+            && !self.succeeded.load(Ordering::Relaxed)
+            && let Some(reason) = error.as_ref()
+        {
+            bail!("{reason}");
+        }
+        Ok(())
+    }
 }
 
 async fn download_once(client: &Client, url: Url, shared: &Shared) -> reqwest::Result<()> {
@@ -189,10 +209,7 @@ pub async fn run_load(
     if urls.is_empty() {
         bail!("no test servers");
     }
-    let shared = Arc::new(Shared {
-        bytes: AtomicU64::new(0),
-        last_error: Mutex::new(None),
-    });
+    let shared = Arc::new(Shared::default());
     let chunk = noise(UPLOAD_CHUNK);
 
     // Dropping the set at the end of this function aborts every worker.
@@ -208,9 +225,12 @@ pub async fn run_load(
                         upload_once(&client, url.clone(), chunk.clone(), shared.clone()).await
                     }
                 };
-                if let Err(e) = result {
-                    *shared.last_error.lock().unwrap() = Some(e.without_url().to_string());
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                match result {
+                    Ok(()) => shared.succeeded.store(true, Ordering::Relaxed),
+                    Err(e) => {
+                        *shared.last_error.lock().unwrap() = Some(e.without_url().to_string());
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
                 }
             }
         });
@@ -239,12 +259,7 @@ pub async fn run_load(
         progress(&speed);
     }
 
-    if shared.bytes.load(Ordering::Relaxed) == 0 {
-        let reason = shared.last_error.lock().unwrap().take();
-        return Err(anyhow!(
-            reason.unwrap_or_else(|| "no data transferred".into())
-        ));
-    }
+    shared.check_result(direction)?;
     Ok(speed)
 }
 
@@ -366,6 +381,59 @@ mod tests {
         assert_eq!(median(&mut []), None);
         assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0));
         assert_eq!(median(&mut [4.0, 1.0, 2.0, 3.0]), Some(2.5));
+    }
+
+    #[test]
+    fn upload_needs_a_success_only_if_a_request_failed() {
+        let shared = Shared::default();
+        assert!(shared.check_result(Direction::Upload).is_err());
+        shared.bytes.store(UPLOAD_CHUNK as u64, Ordering::Relaxed);
+        // A slow first request is still in flight.
+        assert!(shared.check_result(Direction::Upload).is_ok());
+
+        *shared.last_error.lock().unwrap() = Some("403 Forbidden".into());
+        let error = shared.check_result(Direction::Upload).unwrap_err();
+        assert_eq!(error.to_string(), "403 Forbidden");
+        // Downloads only count bytes received after a successful status.
+        assert!(shared.check_result(Direction::Download).is_ok());
+        shared.succeeded.store(true, Ordering::Relaxed);
+        assert!(shared.check_result(Direction::Upload).is_ok());
+    }
+
+    #[tokio::test]
+    async fn rejected_post_cannot_produce_an_upload_speed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream.read_exact(&mut vec![0; 256 * 1024]).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .unwrap();
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let config = LoadConfig {
+            connections: 1,
+            min_secs: 0.5,
+            max_secs: 1.0,
+        };
+        let mut saw_bytes = false;
+        let result = run_load(&client, Direction::Upload, &[url], config, |speed| {
+            saw_bytes |= speed.bps > 0.0;
+        })
+        .await;
+        assert!(saw_bytes);
+        server.join().unwrap();
+        assert!(result.is_err());
     }
 
     #[test]
